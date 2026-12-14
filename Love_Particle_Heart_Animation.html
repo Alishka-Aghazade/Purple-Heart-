@@ -1,0 +1,1803 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>For Zara</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      -webkit-tap-highlight-color: transparent;
+    }
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #000000;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+    canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      background: #000000;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="canvas"></canvas>
+
+  <script>
+    /**
+     * ============================================================================
+     * love.py — High-Precision, Zero-Lag 60 FPS Web Port
+     * - Razor-sharp 3x supersampled particle typography ("I Love You" & "♥")
+     * - Pure pitch-black background (#000000) with GPU pyramid violet bloom
+     * - Zero per-frame allocations & zero CPU blur filters (locked 60 FPS)
+     * - Controls: SPACE / Click = Restart, F = Toggle FPS HUD
+     * ============================================================================
+     */
+    (function () {
+      "use strict";
+
+      // --------------------------------------------------------------------------
+      // Exact Configuration Constants from love.py
+      // --------------------------------------------------------------------------
+      const PARTICLE_TEXT = "I Love You";
+      const PARTICLE_ALT_TEXT = "♥";
+      const PARTICLE_ALT_SHARE = 0.10;
+      const TITLE_TEXT = "I love you, Zara";
+      const TITLE_WIDTH = 0.64;
+
+      const PARTICLE_FONTS = "Consolas, 'Cascadia Mono', 'DejaVu Sans Mono', 'Liberation Mono', 'Courier New', monospace";
+      const TITLE_FONTS = "Georgia, Cambria, 'Times New Roman', Times, serif";
+
+      const BG_COLOR = "#000000";
+      const C_INDIGO = "#2e1065";
+      const C_VIOLET = "#7c3aed";
+      const C_BRIGHT = "#a855f7";
+      const C_LIGHT = "#d8b4fe";
+      const C_CORE = "#faf5ff";
+      const C_ACCENT = "#e879f9";
+
+      const T_TOTAL = 16.0;
+      const T_COMET_IN = [0.15, 1.5];
+      const T_DRAW = [1.5, 6.0];
+      const T_MEET_WAVE = 0.75;
+      const T_FILL = [6.0, 9.6];
+      const DRAW_END_SPEED = 0.4;
+      const T_PULSE_IN = [6.8, 8.6];
+      const T_TITLE_IN = [10.0, 11.5];
+      const T_SHINE = [11.1, 12.4];
+      const T_SPARKS = [10.0, 13.2];
+      const T_TITLE_OUT = [12.85, 13.5];
+      const T_DISSOLVE = [13.0, 14.9];
+      const T_FADE_OUT = [14.4, 16.0];
+      const LOOP = true;
+      const LOOP_PAUSE = 0.8;
+
+      const HEART_HEIGHT = 0.60;
+      const HEART_MAX_WIDTH = 0.90;
+      const HEART_Y_SHIFT = 0.0;
+      const N_OUTLINE = 1000;
+      const N_FILL = 2300;
+      const N_DUST = 240;
+      const FILL_LAYERS = 6;
+
+      const PARTICLE_FONT_PX = [6.0, 7.5, 9.0, 11.5, 15.0];
+      const PARTICLE_SIZE_WEIGHTS = [0.34, 0.28, 0.19, 0.12, 0.07];
+
+      const BREATH_SCALE = 0.010;
+      const BREATH_PERIOD = 4.2;
+      const BPM = 68;
+      const BEAT_ATTACK = 0.10;
+      const BEAT_SECOND_DELAY = 0.24;
+      const BEAT_SECOND_AMP = 0.55;
+      const PULSE_SCALE = 0.032;
+      const PULSE_RIPPLE = 0.07;
+      const SWAY_ANGLE = 0.20;
+      const SWAY_PERIOD = 9.0;
+      const DEPTH = 0.32;
+      const DRIFT_PX = 2.4;
+      const TWINKLE = 0.22;
+      const GLINT_SHARE = 0.06;
+
+      const BLOOM_GAIN = 1.25;
+      const GLOW_SPOT = 0.40;
+      const TRAIL_FADE = 0.88;
+      const VIGNETTE = 0.55;
+      const SEED = 7;
+
+      const TAU = Math.PI * 2;
+      const NC = 10;
+
+      // --------------------------------------------------------------------------
+      // Deterministic Seeded PRNG (Seed = 7)
+      // --------------------------------------------------------------------------
+      class RNG {
+        constructor(seed) {
+          this.state = (seed >>> 0) || 1;
+          this._hasSpare = false;
+          this._spare = 0;
+        }
+        next() {
+          let t = (this.state += 0x6d2b79f5);
+          t = Math.imul(t ^ (t >>> 15), t | 1);
+          t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+          return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+        }
+        uniform(low = 0, high = 1) {
+          return low + (high - low) * this.next();
+        }
+        normal(mean = 0, std = 1) {
+          if (this._hasSpare) {
+            this._hasSpare = false;
+            return mean + std * this._spare;
+          }
+          let u = 0, v = 0, s = 0;
+          do {
+            u = this.next() * 2 - 1;
+            v = this.next() * 2 - 1;
+            s = u * u + v * v;
+          } while (s >= 1 || s === 0);
+          const mul = Math.sqrt((-2.0 * Math.log(s)) / s);
+          this._spare = v * mul;
+          this._hasSpare = true;
+          return mean + std * (u * mul);
+        }
+        choice(values, weights) {
+          const r = this.next();
+          let acc = 0;
+          for (let i = 0; i < weights.length; i++) {
+            acc += weights[i];
+            if (r <= acc) return values[i];
+          }
+          return values[values.length - 1];
+        }
+        choiceInt(n, weights) {
+          const r = this.next();
+          let acc = 0;
+          for (let i = 0; i < n; i++) {
+            acc += weights[i];
+            if (r <= acc) return i;
+          }
+          return n - 1;
+        }
+        integers(low, high) {
+          return low + Math.floor(this.next() * (high - low));
+        }
+      }
+
+      // --------------------------------------------------------------------------
+      // Math, Color & Easing Helpers
+      // --------------------------------------------------------------------------
+      function hex2rgb(h) {
+        const clean = h.replace("#", "");
+        return [
+          parseInt(clean.slice(0, 2), 16),
+          parseInt(clean.slice(2, 4), 16),
+          parseInt(clean.slice(4, 6), 16),
+        ];
+      }
+
+      function makeRamp(stops, n) {
+        const xs = stops.map((s) => s[0]);
+        const cols = stops.map((s) => hex2rgb(s[1]));
+        const out = [];
+        for (let i = 0; i < n; i++) {
+          const v = i / (n - 1);
+          let idx = 0;
+          while (idx < xs.length - 2 && v > xs[idx + 1]) idx++;
+          const x0 = xs[idx], x1 = xs[idx + 1];
+          const t = x1 > x0 ? (v - x0) / (x1 - x0) : 0;
+          out.push([
+            cols[idx][0] + (cols[idx + 1][0] - cols[idx][0]) * t,
+            cols[idx][1] + (cols[idx + 1][1] - cols[idx][1]) * t,
+            cols[idx][2] + (cols[idx + 1][2] - cols[idx][2]) * t,
+          ]);
+        }
+        return out;
+      }
+
+      function clamp01(x) {
+        return x < 0 ? 0 : x > 1 ? 1 : x;
+      }
+
+      function easeInOutCubic(x) {
+        x = clamp01(x);
+        return x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2;
+      }
+
+      const EXP10_DENOM = 1 - Math.pow(2.0, -10);
+      function easeOutExpo(x) {
+        x = clamp01(x);
+        return (1 - Math.pow(2.0, -10 * x)) / EXP10_DENOM;
+      }
+
+      function easeOutCubic(x) {
+        const t = 1 - clamp01(x);
+        return 1 - t * t * t;
+      }
+
+      function easeInCubic(x) {
+        x = clamp01(x);
+        return x * x * x;
+      }
+
+      function easeInOutSine(x) {
+        return 0.5 - 0.5 * Math.cos(Math.PI * clamp01(x));
+      }
+
+      function easeBrush(x) {
+        x = clamp01(x);
+        const a = 3 - DRAW_END_SPEED;
+        return a * x * x + (1 - a) * x * x * x;
+      }
+
+      function smootherstep(x) {
+        x = clamp01(x);
+        return x * x * x * (x * (6 * x - 15) + 10);
+      }
+
+      function timeWindow(T, a, b, fadeIn, fadeOut) {
+        return (
+          easeInOutSine((T - a) / fadeIn) *
+          (1 - easeInOutSine((T - (b - fadeOut)) / fadeOut))
+        );
+      }
+
+      function interp1D(x, xp, fp) {
+        if (x <= xp[0]) return fp[0];
+        const last = xp.length - 1;
+        if (x >= xp[last]) return fp[last];
+        let lo = 0, hi = last;
+        while (hi - lo > 1) {
+          const mid = (lo + hi) >> 1;
+          if (xp[mid] <= x) lo = mid;
+          else hi = mid;
+        }
+        const span = xp[hi] - xp[lo];
+        const t = span > 0 ? (x - xp[lo]) / span : 0;
+        return fp[lo] + (fp[hi] - fp[lo]) * t;
+      }
+
+      function interpPeriodic(x, xp, fp, period) {
+        x = ((x % period) + period) % period;
+        const n = xp.length;
+        if (x < xp[0]) {
+          const x0 = xp[n - 1] - period;
+          const x1 = xp[0];
+          const t = (x - x0) / (x1 - x0);
+          return fp[n - 1] + (fp[0] - fp[n - 1]) * t;
+        }
+        if (x >= xp[n - 1]) {
+          const x0 = xp[n - 1];
+          const x1 = xp[0] + period;
+          const t = (x - x0) / (x1 - x0);
+          return fp[n - 1] + (fp[0] - fp[n - 1]) * t;
+        }
+        return interp1D(x, xp, fp);
+      }
+
+      // --------------------------------------------------------------------------
+      // Pseudo Curl-Noise Field
+      // --------------------------------------------------------------------------
+      class Curl {
+        constructor(scalePx, rng, n = 4) {
+          this.w = [];
+          for (let i = 0; i < n; i++) {
+            const ang = rng.uniform(0, TAU);
+            const k = TAU / (scalePx * rng.uniform(0.7, 1.5));
+            const kx = k * Math.cos(ang);
+            const ky = k * Math.sin(ang);
+            const om = rng.uniform(0.25, 0.6) * (i % 2 === 1 ? 1 : -1);
+            const ph = rng.uniform(0, TAU);
+            const a = 1.0 / n;
+            const kk = Math.hypot(kx, ky);
+            this.w.push({ kx, ky, om, ph, a, kyOverK: ky / kk, kxOverK: kx / kk });
+          }
+        }
+        evalPoint(x, y, t) {
+          let vx = 0, vy = 0;
+          for (let i = 0; i < this.w.length; i++) {
+            const w = this.w[i];
+            const c = Math.cos(w.kx * x + w.ky * y + w.om * t + w.ph) * w.a;
+            vx += c * w.kyOverK;
+            vy -= c * w.kxOverK;
+          }
+          return [vx, vy];
+        }
+      }
+
+      // --------------------------------------------------------------------------
+      // High-Throughput Spark Pool
+      // --------------------------------------------------------------------------
+      class Sparks {
+        constructor(cap) {
+          this.cap = cap;
+          this.x = new Float32Array(cap);
+          this.y = new Float32Array(cap);
+          this.vx = new Float32Array(cap);
+          this.vy = new Float32Array(cap);
+          this.age = new Float32Array(cap);
+          this.life = new Float32Array(cap);
+          this.alpha = new Float32Array(cap);
+          this.heat = new Float32Array(cap);
+          this.ph = new Float32Array(cap);
+          this.buoy = new Float32Array(cap);
+          this.size = new Uint8Array(cap);
+          this.ramp = new Uint8Array(cap);
+          this.alive = new Uint8Array(cap);
+          this.cursor = 0;
+        }
+        clear() {
+          this.alive.fill(0);
+          this.cursor = 0;
+        }
+        spawnOne(x, y, vx, vy, life, alpha, size, ramp, heat, buoy, rng) {
+          const cap = this.cap;
+          for (let step = 0; step < cap; step++) {
+            const idx = (this.cursor + step) % cap;
+            if (!this.alive[idx]) {
+              this.cursor = (idx + 1) % cap;
+              this.x[idx] = x;
+              this.y[idx] = y;
+              this.vx[idx] = vx;
+              this.vy[idx] = vy;
+              this.life[idx] = life;
+              this.alpha[idx] = alpha;
+              this.size[idx] = size;
+              this.ramp[idx] = ramp;
+              this.heat[idx] = heat;
+              this.buoy[idx] = buoy;
+              this.ph[idx] = rng.uniform(0, TAU);
+              this.age[idx] = 0;
+              this.alive[idx] = 1;
+              return;
+            }
+          }
+        }
+        update(dt, t, curl, curlAmp, drag = 0.55) {
+          const k = Math.pow(drag, dt);
+          for (let i = 0; i < this.cap; i++) {
+            if (!this.alive[i]) continue;
+            const [cx, cy] = curl.evalPoint(this.x[i], this.y[i], t);
+            this.vx[i] = (this.vx[i] + cx * curlAmp * dt) * k;
+            this.vy[i] = (this.vy[i] + (cy * curlAmp - this.buoy[i]) * dt) * k;
+            this.x[i] += this.vx[i] * dt;
+            this.y[i] += this.vy[i] * dt;
+            this.age[i] += dt;
+            if (this.age[i] >= this.life[i]) {
+              this.alive[i] = 0;
+            }
+          }
+        }
+      }
+
+      // --------------------------------------------------------------------------
+      // Canvas & Supersampled Crisp Sprite Builders
+      // --------------------------------------------------------------------------
+      function createCanvas(w, h) {
+        const c = document.createElement("canvas");
+        c.width = Math.max(1, Math.ceil(w));
+        c.height = Math.max(1, Math.ceil(h));
+        return c;
+      }
+
+      function buildTextSprites(variantsText, sizesPx, ramps) {
+        const atlas = [];
+        const halfSizes = [];
+
+        for (let v = 0; v < variantsText.length; v++) {
+          const text = variantsText[v];
+          const variantRamps = [];
+          const variantHalves = [];
+          const baseMasks = [];
+
+          for (let s = 0; s < sizesPx.length; s++) {
+            const px = Math.max(5.5, sizesPx[s]);
+            // 3x supersampled mask for razor-sharp micro-typography
+            const ss = 3;
+            const probe = createCanvas(8, 8);
+            const pctx = probe.getContext("2d");
+            pctx.font = `600 ${(px * ss).toFixed(1)}px ${PARTICLE_FONTS}`;
+            const metrics = pctx.measureText(text);
+
+            const pad = Math.ceil(px * 0.35);
+            const w = Math.max(4, Math.ceil(metrics.width / ss) + pad * 2);
+            const h = Math.max(4, Math.ceil(px * 1.35) + pad * 2);
+
+            const hiMask = createCanvas(w * ss, h * ss);
+            const hctx = hiMask.getContext("2d");
+            hctx.font = `600 ${(px * ss).toFixed(1)}px ${PARTICLE_FONTS}`;
+            hctx.textAlign = "center";
+            hctx.textBaseline = "middle";
+            hctx.fillStyle = "#ffffff";
+            hctx.fillText(text, (w * ss) / 2, (h * ss) / 2);
+
+            const mask = createCanvas(w, h);
+            const mctx = mask.getContext("2d");
+            mctx.imageSmoothingEnabled = true;
+            mctx.imageSmoothingQuality = "high";
+            mctx.drawImage(hiMask, 0, 0, w, h);
+
+            baseMasks.push(mask);
+            variantHalves.push([w / 2, h / 2]);
+          }
+          halfSizes.push(variantHalves);
+
+          for (let r = 0; r < ramps.length; r++) {
+            const ramp = ramps[r];
+            const rampSizes = [];
+            for (let s = 0; s < sizesPx.length; s++) {
+              const mask = baseMasks[s];
+              const colorLevels = [];
+              for (let c = 0; c < ramp.length; c++) {
+                const [cr, cg, cb] = ramp[c];
+                const spr = createCanvas(mask.width, mask.height);
+                const sctx = spr.getContext("2d");
+                sctx.fillStyle = `rgb(${Math.round(cr)},${Math.round(cg)},${Math.round(cb)})`;
+                sctx.fillRect(0, 0, spr.width, spr.height);
+                sctx.globalCompositeOperation = "destination-in";
+                sctx.drawImage(mask, 0, 0);
+                colorLevels.push(spr);
+              }
+              rampSizes.push(colorLevels);
+            }
+            variantRamps.push(rampSizes);
+          }
+          atlas.push(variantRamps);
+        }
+        return { atlas, halfSizes };
+      }
+
+      function buildDotSprites(sigmas, ramps) {
+        const baseMasks = [];
+        const dotHalves = [];
+
+        for (let s = 0; s < sigmas.length; s++) {
+          const sigma = sigmas[s];
+          const r = Math.ceil(sigma * 3.2) + 2;
+          const n = 2 * r + 2;
+          const mask = createCanvas(n, n);
+          const mctx = mask.getContext("2d");
+          const img = mctx.createImageData(n, n);
+          const data = img.data;
+          const inv2s2 = 1 / (2 * sigma * sigma);
+          const inv2c2 = 1 / (2 * (sigma * 0.42) * (sigma * 0.42));
+
+          for (let y = 0; y < n; y++) {
+            const dy = y - r - 0.5;
+            for (let x = 0; x < n; x++) {
+              const dx = x - r - 0.5;
+              const d2 = dx * dx + dy * dy;
+              const v = 0.72 * Math.exp(-d2 * inv2s2) + 0.48 * Math.exp(-d2 * inv2c2);
+              const idx = (y * n + x) * 4;
+              data[idx] = 255;
+              data[idx + 1] = 255;
+              data[idx + 2] = 255;
+              data[idx + 3] = Math.min(255, Math.round(clamp01(v) * 255));
+            }
+          }
+          mctx.putImageData(img, 0, 0);
+          baseMasks.push(mask);
+          dotHalves.push(n / 2);
+        }
+
+        const dotAtlas = [];
+        for (let r = 0; r < ramps.length; r++) {
+          const ramp = ramps[r];
+          const rampSizes = [];
+          for (let s = 0; s < sigmas.length; s++) {
+            const mask = baseMasks[s];
+            const colorLevels = [];
+            for (let c = 0; c < ramp.length; c++) {
+              const [cr, cg, cb] = ramp[c];
+              const spr = createCanvas(mask.width, mask.height);
+              const sctx = spr.getContext("2d");
+              sctx.fillStyle = `rgb(${Math.round(cr)},${Math.round(cg)},${Math.round(cb)})`;
+              sctx.fillRect(0, 0, spr.width, spr.height);
+              sctx.globalCompositeOperation = "destination-in";
+              sctx.drawImage(mask, 0, 0);
+              colorLevels.push(spr);
+            }
+            rampSizes.push(colorLevels);
+          }
+          dotAtlas.push(rampSizes);
+        }
+        return { dotAtlas, dotHalves };
+      }
+
+      function buildRadialGlow(radiusPx, coreSig, haloSig, wideSig, coreW, haloW, wideW) {
+        const r = Math.max(4, Math.ceil(radiusPx));
+        const n = 2 * r + 1;
+        const c = createCanvas(n, n);
+        const ctx = c.getContext("2d");
+        const img = ctx.createImageData(n, n);
+        const data = img.data;
+        const [ccR, ccG, ccB] = hex2rgb(C_CORE);
+        const [cbR, cbG, cbB] = hex2rgb(C_BRIGHT);
+        const [cvR, cvG, cvB] = hex2rgb(C_VIOLET);
+
+        const invCore = 1 / (2 * coreSig * coreSig);
+        const invHalo = 1 / (2 * haloSig * haloSig);
+        const invWide = 1 / (2 * wideSig * wideSig);
+
+        for (let y = 0; y < n; y++) {
+          const dy = y - r;
+          for (let x = 0; x < n; x++) {
+            const dx = x - r;
+            const d2 = dx * dx + dy * dy;
+            const eCore = Math.exp(-d2 * invCore) * coreW;
+            const eHalo = Math.exp(-d2 * invHalo) * haloW;
+            const eWide = Math.exp(-d2 * invWide) * wideW;
+
+            const idx = (y * n + x) * 4;
+            data[idx] = Math.min(255, Math.round(eCore * ccR + eHalo * cbR + eWide * cvR));
+            data[idx + 1] = Math.min(255, Math.round(eCore * ccG + eHalo * cbG + eWide * cvG));
+            data[idx + 2] = Math.min(255, Math.round(eCore * ccB + eHalo * cbB + eWide * cvB));
+            data[idx + 3] = 255;
+          }
+        }
+        ctx.putImageData(img, 0, 0);
+        return { canvas: c, radius: r };
+      }
+
+      // --------------------------------------------------------------------------
+      // Main Love Simulation & Renderer
+      // --------------------------------------------------------------------------
+      class LoveApp {
+        constructor(W, H) {
+          this.W = W;
+          this.H = H;
+          this.rng = new RNG(SEED);
+          this._buildHeart();
+          this._buildSprites();
+          this._buildParticles();
+          this._buildTitle();
+          this._buildPost();
+          this.reset();
+        }
+
+        _buildHeart() {
+          const W = this.W, H = this.H;
+          const samples = 2400;
+          const rawX = new Float64Array(samples);
+          const rawY = new Float64Array(samples);
+          let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+
+          for (let i = 0; i < samples; i++) {
+            const t = (i / samples) * TAU;
+            const st = Math.sin(t);
+            const x = 16 * st * st * st;
+            const y = -(
+              13 * Math.cos(t) -
+              5 * Math.cos(2 * t) -
+              2 * Math.cos(3 * t) -
+              Math.cos(4 * t)
+            );
+            rawX[i] = x;
+            rawY[i] = y;
+            if (x < minX) minX = x;
+            if (x > maxX) maxX = x;
+            if (y < minY) minY = y;
+            if (y > maxY) maxY = y;
+          }
+
+          const bw = maxX - minX;
+          const bh = maxY - minY;
+          const S = Math.min((HEART_HEIGHT * H) / bh, (HEART_MAX_WIDTH * W) / bw);
+          this.S = S;
+          this.u = (S * bh) / 650.0;
+
+          const xs = new Float64Array(samples);
+          const ys = new Float64Array(samples);
+          for (let i = 0; i < samples; i++) {
+            xs[i] = rawX[i] * S;
+            ys[i] = rawY[i] * S;
+          }
+
+          let area2 = 0, gxSum = 0, gySum = 0;
+          for (let i = 0; i < samples; i++) {
+            const j = (i + 1) % samples;
+            const cross = xs[i] * ys[j] - xs[j] * ys[i];
+            area2 += cross;
+            gxSum += (xs[i] + xs[j]) * cross;
+            gySum += (ys[i] + ys[j]) * cross;
+          }
+          const A = area2 / 2;
+          const gx = gxSum / (6 * A);
+          const gy = gySum / (6 * A);
+
+          const bx = new Float64Array(samples);
+          const by = new Float64Array(samples);
+          let bMinX = Infinity, bMaxX = -Infinity, bMinY = Infinity, bMaxY = -Infinity;
+          for (let i = 0; i < samples; i++) {
+            bx[i] = xs[i] - gx;
+            by[i] = ys[i] - gy;
+            if (bx[i] < bMinX) bMinX = bx[i];
+            if (bx[i] > bMaxX) bMaxX = bx[i];
+            if (by[i] < bMinY) bMinY = by[i];
+            if (by[i] > bMaxY) bMaxY = by[i];
+          }
+
+          this.cx = W / 2 - (((minX + maxX) * S) / 2 - gx);
+          this.cy = H / 2 - (((minY + maxY) * S) / 2 - gy) + HEART_Y_SHIFT * H;
+          this.bx = bx;
+          this.by = by;
+
+          const bs = new Float64Array(samples + 1);
+          let totalLen = 0;
+          for (let i = 0; i < samples; i++) {
+            const j = (i + 1) % samples;
+            const seg = Math.hypot(bx[j] - bx[i], by[j] - by[i]);
+            bs[i] = totalLen;
+            totalLen += seg;
+          }
+          for (let i = 0; i < samples; i++) bs[i] /= totalLen;
+          bs[samples] = 1.0;
+
+          this.bs = bs;
+          this.bxWrap = new Float64Array(samples + 1);
+          this.byWrap = new Float64Array(samples + 1);
+          this.bxWrap.set(bx);
+          this.byWrap.set(by);
+          this.bxWrap[samples] = bx[0];
+          this.byWrap[samples] = by[0];
+
+          this.halfW = (bMaxX - bMinX) / 2;
+          this.halfH = (bMaxY - bMinY) / 2;
+          this.topY = bMinY;
+          this.botY = bMaxY;
+
+          const polar = [];
+          for (let i = 0; i < samples; i++) {
+            polar.push({
+              ang: Math.atan2(by[i], bx[i]),
+              rad: Math.hypot(bx[i], by[i]),
+            });
+          }
+          polar.sort((a, b) => a.ang - b.ang);
+          this.rAng = new Float64Array(samples);
+          this.rVal = new Float64Array(samples);
+          for (let i = 0; i < samples; i++) {
+            this.rAng[i] = polar[i].ang;
+            this.rVal[i] = polar[i].rad;
+          }
+        }
+
+        boundaryAt(s) {
+          s = ((s % 1.0) + 1.0) % 1.0;
+          return [
+            interp1D(s, this.bs, this.bxWrap),
+            interp1D(s, this.bs, this.byWrap),
+          ];
+        }
+
+        radiusAt(ang) {
+          return interpPeriodic(ang, this.rAng, this.rVal, TAU);
+        }
+
+        _buildSprites() {
+          const u = this.u;
+          const violet = makeRamp(
+            [
+              [0, C_INDIGO],
+              [0.38, C_VIOLET],
+              [0.62, C_BRIGHT],
+              [0.84, C_LIGHT],
+              [1, C_CORE],
+            ],
+            NC
+          );
+          const accent = makeRamp(
+            [
+              [0, C_INDIGO],
+              [0.38, C_VIOLET],
+              [0.68, C_ACCENT],
+              [1, C_CORE],
+            ],
+            NC
+          );
+          this.ramps = [violet, accent];
+
+          const sizes = PARTICLE_FONT_PX.map((px) => px * u);
+          const txtBuilt = buildTextSprites([PARTICLE_TEXT, PARTICLE_ALT_TEXT], sizes, this.ramps);
+          this.txtAtlas = txtBuilt.atlas;
+          this.txtHalf = txtBuilt.halfSizes;
+
+          const dsig = [0.75 * u, 1.15 * u, 1.7 * u, 2.6 * u];
+          const dotBuilt = buildDotSprites(dsig, this.ramps);
+          this.dotAtlas = dotBuilt.dotAtlas;
+          this.dotHalf = dotBuilt.dotHalves;
+
+          this.headGlow = buildRadialGlow(70 * u, 2.4 * u, 11 * u, 30 * u, 1.0, 0.55, 0.16);
+          this.flashGlow = buildRadialGlow(170 * u, 5 * u, 22 * u, 70 * u, 1.0, 0.7, 0.28);
+        }
+
+        _buildParticles() {
+          const rng = this.rng;
+          const u = this.u;
+          const nO = N_OUTLINE;
+          const nF = N_FILL;
+          const N = nO + nF;
+          this.N = N;
+
+          const sO = new Float64Array(nO);
+          for (let i = 0; i < nO; i++) sO[i] = rng.uniform(0, 1);
+          sO.sort();
+
+          const insetChoices = [1.0, 0.975, 0.95, 0.925];
+          const insetWeights = [0.42, 0.28, 0.18, 0.12];
+
+          const hx = new Float32Array(N);
+          const hy = new Float32Array(N);
+          const hz = new Float32Array(N);
+          const rArr = new Float32Array(N);
+          const kind = new Uint8Array(N);
+          const size = new Uint8Array(N);
+          const dpt = new Float32Array(N);
+          const tb = new Float32Array(N);
+          const b0x = new Float32Array(N);
+          const b0y = new Float32Array(N);
+          const alpha = new Float32Array(N);
+          const baseC = new Float32Array(N);
+          const variant = new Uint8Array(N);
+          const ramp = new Uint8Array(N);
+          const td = new Float32Array(N);
+          const twW = new Float32Array(N);
+          const twP = new Float32Array(N);
+          const glint = new Float32Array(N);
+          const spark = new Uint8Array(N);
+          const glW = new Float32Array(N);
+          const glP = new Float32Array(N);
+          const dParam = new Float32Array(N);
+          const halfX = new Float32Array(N);
+          const halfY = new Float32Array(N);
+
+          const brushSamples = 2048;
+          const brushXp = new Float64Array(brushSamples);
+          const brushFp = new Float64Array(brushSamples);
+          for (let i = 0; i < brushSamples; i++) {
+            const x = i / (brushSamples - 1);
+            brushXp[i] = easeBrush(x);
+            brushFp[i] = x;
+          }
+
+          for (let i = 0; i < nO; i++) {
+            const [bx, by] = this.boundaryAt(sO[i]);
+            const inset = rng.choice(insetChoices, insetWeights);
+            hx[i] = bx * inset + rng.normal(0, 1.3 * u);
+            hy[i] = by * inset + rng.normal(0, 1.3 * u);
+            kind[i] = 0;
+            size[i] = rng.choiceInt(3, [0.45, 0.35, 0.20]);
+
+            const dO = Math.min(sO[i], 1 - sO[i]) * 2;
+            dParam[i] = dO;
+            tb[i] = T_DRAW[0] + (T_DRAW[1] - T_DRAW[0]) * interp1D(dO, brushXp, brushFp);
+
+            const ang = rng.uniform(0, TAU);
+            const burst = rng.uniform(4, 16) * u;
+            b0x[i] = Math.cos(ang) * burst;
+            b0y[i] = Math.sin(ang) * burst;
+            alpha[i] = rng.uniform(0.55, 0.92);
+            baseC[i] = rng.uniform(4.8, 7.0);
+          }
+
+          const fill0 = T_DRAW[1] + T_MEET_WAVE;
+          const span = T_FILL[1] - fill0 - 0.8;
+          let filled = 0;
+          while (filled < nF) {
+            const cx = rng.uniform(-this.halfW, this.halfW);
+            const cy = rng.uniform(this.topY, this.botY);
+            const maxR = this.radiusAt(Math.atan2(cy, cx)) * 0.93;
+            if (Math.hypot(cx, cy) < maxR) {
+              const idx = nO + filled;
+              hx[idx] = cx;
+              hy[idx] = cy;
+              kind[idx] = 1;
+              size[idx] = rng.choiceInt(PARTICLE_FONT_PX.length, PARTICLE_SIZE_WEIGHTS);
+              dParam[idx] = 1.0;
+
+              const rNorm = clamp01(Math.hypot(cx, cy) / this.radiusAt(Math.atan2(cy, cx)));
+              const layer = Math.floor((1 - rNorm) * FILL_LAYERS) / FILL_LAYERS;
+              tb[idx] = fill0 + span * (layer + rng.uniform(0, 0.55 / FILL_LAYERS));
+
+              b0x[idx] = cx * 0.12;
+              b0y[idx] = cy * 0.12;
+              let a = rng.uniform(0.11, 0.28) * (0.85 + 0.45 * (1 - rNorm));
+              if (rng.uniform(0, 1) < 0.07) {
+                a = rng.uniform(0.58, 0.88);
+              }
+              alpha[idx] = a;
+              filled++;
+            }
+          }
+
+          for (let i = 0; i < N; i++) {
+            const rNorm = clamp01(
+              Math.hypot(hx[i], hy[i]) / this.radiusAt(Math.atan2(hy[i], hx[i]))
+            );
+            rArr[i] = rNorm;
+
+            const d = size[i] / (PARTICLE_FONT_PX.length - 1);
+            dpt[i] = d;
+            const zSign = (d > 0.45 ? -1.0 : 1.0) * rng.uniform(0.35, 1.0);
+            let z = zSign * Math.sqrt(Math.max(0, 1 - rNorm * rNorm)) * DEPTH * this.halfW;
+            if (kind[i] === 0) z *= 0.25;
+            hz[i] = z;
+
+            alpha[i] *= 0.78 + 0.42 * d;
+            if (kind[i] === 1) {
+              baseC[i] = 2.8 + 3.8 * d + rng.uniform(-0.5, 0.8);
+            }
+
+            const v = rng.uniform(0, 1) < PARTICLE_ALT_SHARE ? 1 : 0;
+            variant[i] = v;
+            if (v === 1) alpha[i] *= 0.55;
+
+            ramp[i] = rng.uniform(0, 1) < 0.07 ? 1 : 0;
+
+            const yn = (hy[i] - this.topY) / (this.botY - this.topY);
+            const edge =
+              0.5 +
+              0.25 * Math.sin(hx[i] / (60 * u) + 1.3) +
+              0.25 * Math.sin(hx[i] / (23 * u) - hy[i] / (31 * u));
+            td[i] =
+              T_DISSOLVE[0] +
+              (T_DISSOLVE[1] - T_DISSOLVE[0] - 0.4) * clamp01(0.72 * yn + 0.28 * edge);
+
+            twW[i] = rng.uniform(1.2, 3.4);
+            twP[i] = rng.uniform(0, TAU);
+            glint[i] = rng.uniform(0, 1) < GLINT_SHARE ? 1.0 : 0.0;
+            spark[i] = rng.uniform(0, 1) < 0.5 ? 1 : 0;
+            glW[i] = rng.uniform(0.35, 0.8);
+            glP[i] = rng.uniform(0, TAU);
+
+            halfX[i] = this.txtHalf[v][size[i]][0];
+            halfY[i] = this.txtHalf[v][size[i]][1];
+          }
+
+          this.P = {
+            hx, hy, hz, r: rArr, kind, size, dpt, tb, b0x, b0y,
+            alpha, baseC, variant, ramp, td, twW, twP, glint, spark, glW, glP, d: dParam,
+            halfX, halfY,
+          };
+
+          this.curl = new Curl(260 * u, rng);
+
+          const nd = N_DUST;
+          this.dust = {
+            x: new Float32Array(nd),
+            y: new Float32Array(nd),
+            v: new Float32Array(nd),
+            a: new Float32Array(nd),
+            s: new Uint8Array(nd),
+            p: new Float32Array(nd),
+            w: new Float32Array(nd),
+            ramp: new Uint8Array(nd),
+          };
+          for (let i = 0; i < nd; i++) {
+            this.dust.x[i] = rng.uniform(-1.25, 1.25) * this.halfW * 1.1;
+            this.dust.y[i] = rng.uniform(-1.3, 1.3) * this.halfH * 1.1;
+            this.dust.v[i] = rng.uniform(5, 16) * u;
+            this.dust.a[i] = rng.uniform(0.10, 0.34);
+            this.dust.s[i] = rng.choiceInt(2, [0.7, 0.3]);
+            this.dust.p[i] = rng.uniform(0, TAU);
+            this.dust.w[i] = rng.uniform(0.8, 2.2);
+            this.dust.ramp[i] = rng.uniform(0, 1) < 0.2 ? 1 : 0;
+          }
+
+          this.sparks = new Sparks(9000);
+          this.trailSparks = new Sparks(3000);
+        }
+
+        _buildTitle() {
+          const targetW = this.halfW * 2 * TITLE_WIDTH;
+          const probe = createCanvas(16, 16);
+          const pctx = probe.getContext("2d");
+          pctx.font = `100px ${TITLE_FONTS}`;
+          const measured100 = Math.max(1, pctx.measureText(TITLE_TEXT).width);
+          const fs = Math.max(12, Math.round((100 * targetW) / measured100));
+          this.titleFs = fs;
+
+          const track = 0.035 * fs;
+          pctx.font = `${fs}px ${TITLE_FONTS}`;
+          const chars = Array.from(TITLE_TEXT);
+          const charWidths = chars.map((ch) => pctx.measureText(ch).width);
+          const totalW = Math.ceil(
+            charWidths.reduce((a, b) => a + b, 0) + track * (chars.length - 1)
+          );
+          const h = Math.ceil(fs * 1.25);
+          const pad = Math.ceil(0.35 * h);
+          const W2 = totalW + 2 * pad;
+          const H2 = h + 2 * pad;
+
+          this.wordSize = [W2, H2];
+          this.wordBox = [totalW, h];
+          this.titlePos = [
+            this.cx - W2 / 2,
+            this.cy - H2 / 2 - 0.04 * this.halfH,
+          ];
+
+          this.letters = [];
+          const fullMask = createCanvas(W2, H2);
+          const fmCtx = fullMask.getContext("2d");
+
+          let cursorX = pad;
+          for (let i = 0; i < chars.length; i++) {
+            const ch = chars[i];
+            const cw = charWidths[i];
+
+            const mask = createCanvas(W2, H2);
+            const mctx = mask.getContext("2d");
+            mctx.font = `${fs}px ${TITLE_FONTS}`;
+            mctx.textBaseline = "middle";
+            mctx.fillStyle = "#ffffff";
+            mctx.fillText(ch, cursorX, H2 / 2);
+
+            fmCtx.drawImage(mask, 0, 0);
+
+            const colCanvas = createCanvas(W2, H2);
+            const cctx = colCanvas.getContext("2d");
+            const grad = cctx.createLinearGradient(0, pad, 0, pad + h);
+            grad.addColorStop(0.0, C_CORE);
+            grad.addColorStop(0.55, C_LIGHT);
+            grad.addColorStop(1.0, C_BRIGHT);
+            cctx.fillStyle = grad;
+            cctx.fillRect(0, 0, W2, H2);
+            cctx.globalCompositeOperation = "destination-in";
+            cctx.drawImage(mask, 0, 0);
+
+            // Pre-baked soft violet outer glow (done once at init, zero runtime blur!)
+            const glowCanvas = createCanvas(W2, H2);
+            const gctx = glowCanvas.getContext("2d");
+            gctx.save();
+            gctx.filter = `blur(${Math.max(2, Math.round(0.07 * fs))}px)`;
+            gctx.font = `${fs}px ${TITLE_FONTS}`;
+            gctx.textBaseline = "middle";
+            gctx.fillStyle = C_VIOLET;
+            gctx.fillText(ch, cursorX, H2 / 2);
+            gctx.fillText(ch, cursorX, H2 / 2);
+            gctx.restore();
+
+            this.letters.push({ col: colCanvas, glow: glowCanvas });
+            cursorX += cw + track;
+          }
+
+          this.wordMask = fullMask;
+          const shadowCanvas = createCanvas(W2, H2);
+          const sctx = shadowCanvas.getContext("2d");
+          sctx.save();
+          sctx.filter = `blur(${Math.max(4, Math.round(0.14 * fs))}px)`;
+          sctx.fillStyle = "#000000";
+          sctx.drawImage(fullMask, 0, 0);
+          sctx.drawImage(fullMask, 0, 0);
+          sctx.globalCompositeOperation = "source-in";
+          sctx.fillRect(0, 0, W2, H2);
+          sctx.restore();
+          this.wordShadow = shadowCanvas;
+
+          // Pre-allocated sheen buffer (zero per-frame allocations!)
+          this.sheenCanvas = createCanvas(W2, H2);
+          this.sheenCtx = this.sheenCanvas.getContext("2d");
+
+          const bw = Math.max(10, Math.round(0.9 * h));
+          const band = createCanvas(bw, H2);
+          const bctx = band.getContext("2d");
+          const bImg = bctx.createImageData(bw, H2);
+          for (let y = 0; y < H2; y++) {
+            for (let x = 0; x < bw; x++) {
+              const v = Math.exp(
+                -Math.pow((x - bw / 2 + (y - H2 / 2) * 0.35) / (0.16 * bw), 2)
+              );
+              const idx = (y * bw + x) * 4;
+              const val = Math.round(v * 255);
+              bImg.data[idx] = val;
+              bImg.data[idx + 1] = val;
+              bImg.data[idx + 2] = val;
+              bImg.data[idx + 3] = val;
+            }
+          }
+          bctx.putImageData(bImg, 0, 0);
+          this.band = band;
+          this.bandW = bw;
+
+          const maskData = fmCtx.getImageData(0, 0, W2, H2).data;
+          const candX = [];
+          const candY = [];
+          for (let y = 0; y < H2; y += 2) {
+            for (let x = 0; x < W2; x += 2) {
+              if (maskData[(y * W2 + x) * 4 + 3] > 140) {
+                candX.push(x);
+                candY.push(y);
+              }
+            }
+          }
+          const count = Math.min(700, candX.length);
+          const ptsX = new Float32Array(count);
+          const ptsY = new Float32Array(count);
+          for (let i = 0; i < count; i++) {
+            const pick = this.rng.integers(i, candX.length);
+            const tx = candX[pick];
+            const ty = candY[pick];
+            candX[pick] = candX[i];
+            candY[pick] = candY[i];
+            ptsX[i] = tx + this.titlePos[0];
+            ptsY[i] = ty + this.titlePos[1];
+          }
+          this.titlePts = { x: ptsX, y: ptsY };
+        }
+
+        _buildPost() {
+          const W = this.W, H = this.H;
+          this.us = Math.min(W, H) / 1080.0;
+
+          // Pure pitch-black edge vignette
+          this.vignetteCanvas = createCanvas(W, H);
+          const vctx = this.vignetteCanvas.getContext("2d");
+          const rInner = Math.min(W, H) * 0.36;
+          const rOuter = Math.hypot(W * 0.5, H * 0.5) * 1.05;
+          const vGrad = vctx.createRadialGradient(W / 2, H / 2, rInner, W / 2, H / 2, rOuter);
+          vGrad.addColorStop(0, "rgba(0, 0, 0, 0)");
+          vGrad.addColorStop(0.6, `rgba(0, 0, 0, ${(VIGNETTE * 0.35).toFixed(3)})`);
+          vGrad.addColorStop(1, `rgba(0, 0, 0, ${VIGNETTE.toFixed(3)})`);
+          vctx.fillStyle = vGrad;
+          vctx.fillRect(0, 0, W, H);
+
+          // Interior deep violet-indigo glow spot
+          const spotW = Math.max(64, Math.round(W / 4));
+          const spotH = Math.max(64, Math.round(H / 4));
+          this.spotCanvas = createCanvas(spotW, spotH);
+          const sctx = this.spotCanvas.getContext("2d");
+          const k = spotW / W;
+          sctx.save();
+          sctx.filter = `blur(${Math.max(4, Math.round(0.24 * this.halfW * k))}px)`;
+          sctx.fillStyle = C_VIOLET;
+          sctx.beginPath();
+          for (let i = 0; i < this.bx.length; i += 8) {
+            const px = this.cx * k + this.bx[i] * k * 1.05;
+            const py = this.cy * k + this.by[i] * k * 1.05;
+            if (i === 0) sctx.moveTo(px, py);
+            else sctx.lineTo(px, py);
+          }
+          sctx.closePath();
+          sctx.fill();
+          sctx.restore();
+
+          // Persistent additive trail buffer
+          this.trail = createCanvas(W, H);
+          this.trailCtx = this.trail.getContext("2d");
+
+          // Hardware-accelerated GPU pyramid bloom buffers (zero CPU blur filters!)
+          this.bw1 = Math.max(32, Math.floor(W / 4));
+          this.bh1 = Math.max(32, Math.floor(H / 4));
+          this.bloom1 = createCanvas(this.bw1, this.bh1);
+          this.bctx1 = this.bloom1.getContext("2d");
+          this.bctx1.imageSmoothingEnabled = true;
+          this.bctx1.imageSmoothingQuality = "high";
+
+          this.bw2 = Math.max(16, Math.floor(W / 10));
+          this.bh2 = Math.max(16, Math.floor(H / 10));
+          this.bloom2 = createCanvas(this.bw2, this.bh2);
+          this.bctx2 = this.bloom2.getContext("2d");
+          this.bctx2.imageSmoothingEnabled = true;
+          this.bctx2.imageSmoothingQuality = "high";
+
+          this.bw3 = Math.max(8, Math.floor(W / 24));
+          this.bh3 = Math.max(8, Math.floor(H / 24));
+          this.bloom3 = createCanvas(this.bw3, this.bh3);
+          this.bctx3 = this.bloom3.getContext("2d");
+          this.bctx3.imageSmoothingEnabled = true;
+          this.bctx3.imageSmoothingQuality = "high";
+        }
+
+        reset() {
+          this.T = 0.0;
+          this.sparks.clear();
+          this.trailSparks.clear();
+          this.trailCtx.clearRect(0, 0, this.W, this.H);
+          this.dissolved = new Uint8Array(this.N);
+          this.titleBurst = false;
+          this.sparkAcc = 0.0;
+          this.cometAcc = 0.0;
+          this.prevHeads = null;
+          this.met = false;
+        }
+
+        static _thump(x) {
+          if (x <= 0) return 0;
+          const a = BEAT_ATTACK;
+          return (x / a) * Math.exp(1 - x / a);
+        }
+
+        beat(t) {
+          const per = 60.0 / BPM;
+          const ph = ((t % per) + per) % per;
+          return (
+            LoveApp._thump(ph) +
+            BEAT_SECOND_AMP * LoveApp._thump(ph - BEAT_SECOND_DELAY)
+          );
+        }
+
+        pulseEnv(T) {
+          return (
+            easeInOutSine((T - T_PULSE_IN[0]) / (T_PULSE_IN[1] - T_PULSE_IN[0])) *
+            (1 - easeInOutCubic((T - T_DISSOLVE[0]) / 1.2))
+          );
+        }
+
+        headPos(T) {
+          const cusp = this.boundaryAt(0.0);
+          if (T < T_DRAW[0]) {
+            const p = smootherstep((T - T_COMET_IN[0]) / (T_DRAW[0] - T_COMET_IN[0]));
+            const hh = this.halfH;
+            const y = 1.25 * hh + (cusp[1] - 1.25 * hh) * p;
+            const x = 0.06 * this.halfW * Math.sin(Math.PI * p) * (1 - p);
+            return [[x, y]];
+          }
+          const e = easeBrush((T - T_DRAW[0]) / (T_DRAW[1] - T_DRAW[0])) * 0.5;
+          const right = this.boundaryAt(e);
+          const left = this.boundaryAt(1.0 - e);
+          return [right, left];
+        }
+
+        headBright(T) {
+          return (
+            easeOutExpo((T - T_COMET_IN[0]) / 0.9) *
+            (1 - easeInOutCubic((T - T_DRAW[1]) / 0.22))
+          );
+        }
+
+        meetFlash(T) {
+          const x = T - T_DRAW[1];
+          if (x < -0.05) return 0.0;
+          return easeOutCubic((x + 0.05) / 0.07) * Math.exp(-Math.max(0.0, x) / 0.22);
+        }
+
+        meetWave(T) {
+          const x = (T - T_DRAW[1]) / T_MEET_WAVE;
+          if (x < 0 || x > 1.25) return null;
+          return 1.0 - easeInOutSine(x);
+        }
+
+        titleReveal(T) {
+          return (
+            easeInOutCubic((T - T_TITLE_IN[0]) / 1.2) *
+            (1 - easeInOutCubic((T - T_TITLE_OUT[0]) / (T_TITLE_OUT[1] - T_TITLE_OUT[0])))
+          );
+        }
+
+        _drawDot(ctx, x, y, size, ramp, colVal, bright) {
+          if (bright <= 0.01) return;
+          if (x < -40 || x > this.W + 40 || y < -40 || y > this.H + 40) return;
+          const ci = Math.max(0, Math.min(NC - 1, Math.round(colVal)));
+          const spr = this.dotAtlas[ramp][size][ci];
+          const half = this.dotHalf[size];
+          ctx.globalAlpha = Math.min(1, bright);
+          ctx.drawImage(spr, x - half, y - half);
+        }
+
+        _drawSparkPool(ctx, sp, gain) {
+          ctx.globalCompositeOperation = "lighter";
+          for (let i = 0; i < sp.cap; i++) {
+            if (!sp.alive[i]) continue;
+            const age = sp.age[i];
+            const life = sp.life[i];
+            const q = age / life;
+            const b =
+              sp.alpha[i] *
+              Math.pow(1 - q, 1.6) *
+              clamp01(age / 0.08) *
+              (0.78 + 0.22 * Math.sin(31 * age + sp.ph[i])) *
+              gain;
+            const heat = sp.heat[i] * Math.exp(-age / 0.35);
+            const col = 5.5 + 3.5 * heat;
+            this._drawDot(ctx, sp.x[i], sp.y[i], sp.size[i], sp.ramp[i], col, b);
+          }
+          ctx.globalAlpha = 1;
+        }
+
+        render(ctx, T, dt) {
+          this.T = T;
+          const u = this.u;
+          const rng = this.rng;
+          const cx = this.cx;
+          const cy = this.cy;
+
+          // 1. Exponential fade on persistent trail buffer
+          const fadeAlpha = 1 - Math.pow(TRAIL_FADE, dt * 60);
+          this.trailCtx.globalCompositeOperation = "destination-out";
+          this.trailCtx.globalAlpha = clamp01(fadeAlpha + 0.005);
+          this.trailCtx.fillStyle = "#000000";
+          this.trailCtx.fillRect(0, 0, this.W, this.H);
+          this.trailCtx.globalAlpha = 1;
+
+          // 2. Comet heads & drawing brushes
+          const hb = this.headBright(T);
+          const rawHeads = this.headPos(T);
+          const heads = rawHeads.map(([x, y]) => [cx + x, cy + y]);
+
+          if (hb > 0.003) {
+            let prev = this.prevHeads;
+            if (prev !== null && prev.length !== heads.length) {
+              prev = heads.map(() => prev[0]);
+            }
+            this.trailCtx.globalCompositeOperation = "lighter";
+            for (let i = 0; i < heads.length; i++) {
+              const hpos = heads[i];
+              if (prev !== null) {
+                const [px, py] = prev[i];
+                const d = Math.hypot(hpos[0] - px, hpos[1] - py);
+                const n = Math.max(1, Math.round(d / (1.2 * u)));
+                for (let step = 1; step <= n; step++) {
+                  const tt = step / n;
+                  this._drawDot(
+                    this.trailCtx,
+                    px + (hpos[0] - px) * tt,
+                    py + (hpos[1] - py) * tt,
+                    2,
+                    0,
+                    7.2,
+                    0.58 * hb
+                  );
+                }
+              }
+            }
+            this.trailCtx.globalAlpha = 1;
+
+            if (T > T_DRAW[0] - 0.4) {
+              this.cometAcc += 55 * dt;
+              const k = Math.floor(this.cometAcc);
+              this.cometAcc -= k;
+              for (let i = 0; i < heads.length; i++) {
+                const hpos = heads[i];
+                for (let j = 0; j < k; j++) {
+                  const a = rng.uniform(0, TAU);
+                  const sp = rng.uniform(10, 45) * u;
+                  this.trailSparks.spawnOne(
+                    hpos[0],
+                    hpos[1],
+                    Math.cos(a) * sp,
+                    Math.sin(a) * sp,
+                    rng.uniform(0.5, 1.1),
+                    rng.uniform(0.3, 0.7) * hb,
+                    rng.integers(0, 2),
+                    rng.uniform(0, 1) < 0.2 ? 1 : 0,
+                    0.8,
+                    8 * u,
+                    rng
+                  );
+                }
+              }
+            }
+          }
+          this.prevHeads = hb > 0.003 ? heads : null;
+
+          // 3. Bottom tip collision flash & upward wave
+          const [bx0, by0] = this.boundaryAt(0.5);
+          const bottom = [cx + bx0, cy + by0];
+          if (T >= T_DRAW[1] && !this.met) {
+            this.met = true;
+            const k = 160;
+            for (let i = 0; i < k; i++) {
+              const a = rng.uniform(0, TAU);
+              const sp = rng.uniform(40, 220) * u;
+              this.sparks.spawnOne(
+                bottom[0],
+                bottom[1],
+                Math.cos(a) * sp,
+                Math.sin(a) * sp - 40 * u,
+                rng.uniform(0.5, 1.3),
+                rng.uniform(0.5, 1.0),
+                rng.choiceInt(3, [0.5, 0.35, 0.15]),
+                rng.uniform(0, 1) < 0.25 ? 1 : 0,
+                1.0,
+                30 * u,
+                rng
+              );
+            }
+          }
+
+          const w = this.meetWave(T);
+          if (w !== null) {
+            const fadeW = 1 - easeInCubic((T - T_DRAW[1]) / (T_MEET_WAVE * 1.25));
+            this.trailCtx.globalCompositeOperation = "lighter";
+            for (const s_ of [w * 0.5, 1 - w * 0.5]) {
+              const [wx, wy] = this.boundaryAt(s_);
+              this._drawDot(this.trailCtx, cx + wx, cy + wy, 3, 0, 8.2, 0.65 * fadeW);
+            }
+            this.trailCtx.globalAlpha = 1;
+          }
+
+          // 4. Perimeter sparks
+          const envSp = timeWindow(T, T_SPARKS[0], T_SPARKS[1], 1.0, 0.8);
+          if (envSp > 0) {
+            this.sparkAcc += 120 * envSp * dt;
+            const k = Math.floor(this.sparkAcc);
+            this.sparkAcc -= k;
+            for (let i = 0; i < k; i++) {
+              const s = rng.uniform(0, 1);
+              const [bx, by] = this.boundaryAt(s);
+              const len = Math.max(1e-5, Math.hypot(bx, by));
+              const nx = bx / len, ny = by / len;
+              const o = rng.uniform(-4, 10) * u;
+              this.sparks.spawnOne(
+                cx + bx + nx * o,
+                cy + by + ny * o,
+                nx * rng.uniform(5, 25) * u + rng.normal(0, 8) * u,
+                -rng.uniform(30, 95) * u,
+                rng.uniform(1.3, 2.6),
+                rng.uniform(0.35, 0.85),
+                rng.choiceInt(3, [0.5, 0.35, 0.15]),
+                rng.uniform(0, 1) < 0.25 ? 1 : 0,
+                0.7,
+                22 * u,
+                rng
+              );
+            }
+          }
+
+          // 5. Title burst into rising sparks
+          if (T >= T_TITLE_OUT[0] + 0.15 && !this.titleBurst) {
+            this.titleBurst = true;
+            const tx = this.titlePts.x;
+            const ty = this.titlePts.y;
+            for (let i = 0; i < tx.length; i++) {
+              this.sparks.spawnOne(
+                tx[i],
+                ty[i],
+                rng.normal(0, 18) * u,
+                -rng.uniform(20, 90) * u,
+                rng.uniform(1.0, 2.2),
+                rng.uniform(0.4, 0.9),
+                rng.choiceInt(3, [0.55, 0.35, 0.1]),
+                rng.uniform(0, 1) < 0.3 ? 1 : 0,
+                1.0,
+                40 * u,
+                rng
+              );
+            }
+          }
+
+          // 6. Update sparks & draw onto trail buffer
+          this.sparks.update(dt, T, this.curl, 60 * u);
+          this.trailSparks.update(dt, T, this.curl, 30 * u, 0.2);
+          this._drawSparkPool(this.trailCtx, this.trailSparks, 0.8);
+          this._drawSparkPool(this.trailCtx, this.sparks, 0.85);
+
+          // 7. Pure pitch-black clear & trail composite
+          ctx.globalCompositeOperation = "source-over";
+          ctx.globalAlpha = 1;
+          ctx.fillStyle = BG_COLOR;
+          ctx.fillRect(0, 0, this.W, this.H);
+
+          ctx.globalCompositeOperation = "lighter";
+          ctx.drawImage(this.trail, 0, 0);
+
+          // 8. Render crisp 3,300 Text & Heart Particles
+          this._renderHeartParticles(ctx, T, u, rng);
+
+          // 9. Ambient floating dust
+          this._drawDust(ctx, T);
+
+          // 10. Comet heads & meeting flash additive sprites
+          ctx.globalCompositeOperation = "lighter";
+          if (hb > 0.003) {
+            ctx.globalAlpha = Math.min(1, hb);
+            const r = this.headGlow.radius;
+            for (let i = 0; i < heads.length; i++) {
+              ctx.drawImage(this.headGlow.canvas, heads[i][0] - r, heads[i][1] - r);
+            }
+          }
+          const fl = this.meetFlash(T);
+          if (fl > 0.01) {
+            ctx.globalAlpha = Math.min(1, fl);
+            const r = this.flashGlow.radius;
+            ctx.drawImage(this.flashGlow.canvas, bottom[0] - r, bottom[1] - r);
+          }
+          ctx.globalAlpha = 1;
+
+          // 11. Carve/darken particles behind title before bloom
+          this._carveTitle(ctx, T);
+
+          // 12. Hardware-accelerated GPU Bloom, Title Overlay, Vignette & Fade
+          this._post(ctx, T);
+        }
+
+        _renderHeartParticles(ctx, T, u, rng) {
+          const P = this.P;
+          const N = this.N;
+          const cx = this.cx;
+          const cy = this.cy;
+
+          const envP = this.pulseEnv(T);
+          const breathe =
+            BREATH_SCALE *
+            Math.sin((TAU * T) / BREATH_PERIOD) *
+            easeInOutSine((T - T_FILL[0]) / 2);
+          const sway =
+            SWAY_ANGLE *
+            Math.sin((TAU * (T - T_FILL[0])) / SWAY_PERIOD) *
+            easeInOutSine((T - T_FILL[0]) / 3);
+          const ca = Math.cos(sway);
+          const sa = Math.sin(sway);
+          const Fp = 3.2 * this.halfW;
+
+          const w = this.meetWave(T);
+          const waveFade =
+            w !== null ? 1 - easeInCubic((T - T_DRAW[1]) / (T_MEET_WAVE * 1.25)) : 0;
+
+          const tr = this.titleReveal(T);
+          const [W2, H2] = this.wordBox;
+          const invW2 = 1 / (W2 * 0.62);
+          const invH2 = 1 / (H2 * 0.95);
+          const titleOffY = 0.04 * this.halfH;
+
+          ctx.globalCompositeOperation = "lighter";
+
+          for (let i = 0; i < N; i++) {
+            const age = T - P.tb[i];
+            if (age < 0) continue;
+
+            const beatVal = this.beat(T - P.r[i] * PULSE_RIPPLE);
+            const scale = 1 + breathe + PULSE_SCALE * envP * beatVal;
+
+            const x3 = P.hx[i] * ca + P.hz[i] * sa;
+            const z3 = -P.hx[i] * sa + P.hz[i] * ca;
+            const persp = Fp / (Fp + z3);
+
+            let x = x3 * persp * scale;
+            let y = P.hy[i] * persp * scale;
+
+            const [dx, dy] = this.curl.evalPoint(P.hx[i], P.hy[i], T * 0.6);
+            x += dx * DRIFT_PX * u;
+            y += dy * DRIFT_PX * u;
+
+            const isOutline = P.kind[i] === 0;
+            const kBurst = 1 - easeOutExpo(isOutline ? age / 1.1 : age / 1.0);
+            x += P.b0x[i] * kBurst;
+            y += P.b0y[i] * kBurst;
+
+            const d = (T - P.td[i]) / 0.5;
+            if (d > 0) {
+              y -= easeInCubic(d) * 28 * u;
+            }
+            const fade = d > 0 ? 1 - easeInOutCubic(d) : 1;
+            if (fade <= 0.005) continue;
+
+            const sx = cx + x - P.halfX[i];
+            const sy = cy + y - P.halfY[i];
+
+            if (T >= P.td[i] && !this.dissolved[i]) {
+              this.dissolved[i] = 1;
+              if (P.spark[i]) {
+                const px = sx + P.halfX[i];
+                const py = sy + P.halfY[i];
+                this.sparks.spawnOne(
+                  px,
+                  py,
+                  rng.normal(0, 10) * u + (px - cx) * 0.08,
+                  -rng.uniform(15, 60) * u,
+                  rng.uniform(1.2, 2.4),
+                  rng.uniform(0.2, 0.5),
+                  Math.min(P.size[i] >> 1, 2),
+                  P.ramp[i],
+                  1.0,
+                  75 * u,
+                  rng
+                );
+              }
+            }
+
+            if (sx < -60 || sx > this.W || sy < -30 || sy > this.H) continue;
+
+            const app = easeOutExpo(isOutline ? age / 0.45 : age / 0.8);
+            let heat = isOutline
+              ? Math.exp(-Math.max(age, 0) / 0.55)
+              : 0.55 * Math.exp(-Math.max(age, 0) / 0.45);
+
+            const tw = 1 + TWINKLE * Math.sin(P.twW[i] * T + P.twP[i]);
+            let gl = 0;
+            if (P.glint[i] > 0) {
+              const sVal = Math.max(0, Math.sin(P.glW[i] * T + P.glP[i]));
+              if (sVal > 0.7) {
+                gl = Math.pow(sVal, 40);
+              }
+            }
+
+            heat += gl * 0.9 + (d > 0 ? Math.exp(-Math.max(d, 0) * 5) * 0.8 : 0);
+
+            if (w !== null && isOutline) {
+              const diff = (P.d[i] - w) / 0.07;
+              const wave = Math.exp(-diff * diff) * waveFade;
+              heat += wave;
+              gl += wave * 1.2;
+            }
+
+            let b =
+              P.alpha[i] *
+              app *
+              tw *
+              fade *
+              (1 + 0.6 * gl) *
+              (1 + 0.22 * envP * beatVal) *
+              (persp * persp);
+
+            if (tr > 0) {
+              const ex = Math.pow(x * invW2, 2) + Math.pow((y + titleOffY) * invH2, 2);
+              b *= 1 - 0.65 * tr * Math.exp(-ex);
+            }
+
+            if (b <= 0.015) continue;
+
+            const ci = Math.max(
+              0,
+              Math.min(
+                NC - 1,
+                Math.round(P.baseC[i] + (NC - 1 - P.baseC[i]) * clamp01(heat))
+              )
+            );
+            const spr = this.txtAtlas[P.variant[i]][P.ramp[i]][P.size[i]][ci];
+            ctx.globalAlpha = Math.min(1, b);
+            // Integer-aligned coordinates keep micro-typography razor sharp
+            ctx.drawImage(spr, (sx + 0.5) | 0, (sy + 0.5) | 0);
+          }
+
+          ctx.globalAlpha = 1;
+        }
+
+        _drawDust(ctx, T) {
+          const env = timeWindow(T, T_SPARKS[0] - 0.3, T_TOTAL, 1.6, 1.8);
+          if (env <= 0) return;
+          const D = this.dust;
+          const u = this.u;
+          const t = T - T_SPARKS[0];
+          const span = 2.6 * this.halfH * 1.1;
+          const halfSpan = span / 2;
+
+          ctx.globalCompositeOperation = "lighter";
+          for (let i = 0; i < N_DUST; i++) {
+            const rawY = D.y[i] - D.v[i] * t + halfSpan;
+            const y = (((rawY % span) + span) % span) - halfSpan;
+            const x = D.x[i] + Math.sin(t * 0.7 + D.p[i]) * 6 * u;
+            let b = D.a[i] * env * (0.6 + 0.4 * Math.sin(D.w[i] * T + D.p[i]));
+            b *= clamp01(1 - Math.pow(Math.abs(y) / halfSpan, 6));
+            this._drawDot(ctx, this.cx + x, this.cy + y, D.s[i], D.ramp[i], 6.0, b);
+          }
+          ctx.globalAlpha = 1;
+        }
+
+        _carveTitle(ctx, T) {
+          const tr = this.titleReveal(T);
+          if (tr <= 0.002) return;
+          ctx.save();
+          ctx.globalCompositeOperation = "source-over";
+          ctx.globalAlpha = 0.85 * tr;
+          ctx.drawImage(this.wordShadow, this.titlePos[0], this.titlePos[1]);
+          ctx.restore();
+        }
+
+        _drawTitle(ctx, T) {
+          const tr = this.titleReveal(T);
+          if (tr <= 0.002) return;
+
+          const [X, Y] = this.titlePos;
+          const [W2, H2] = this.wordSize;
+          const out =
+            1 -
+            easeInOutCubic((T - T_TITLE_OUT[0]) / (T_TITLE_OUT[1] - T_TITLE_OUT[0]));
+          const n = this.letters.length;
+          const span = T_TITLE_IN[1] - T_TITLE_IN[0] - 0.75;
+
+          ctx.globalCompositeOperation = "lighter";
+          for (let i = 0; i < n; i++) {
+            const p = (T - T_TITLE_IN[0] - (span * i) / Math.max(1, n - 1)) / 0.75;
+            const a = easeOutCubic(p) * out;
+            if (a <= 0.003) continue;
+            const rise = (1 - easeOutExpo(p)) * 0.12 * this.titleFs;
+            const gk = Math.min(1.0, a * (0.85 + 1.2 * (1 - easeOutCubic(p))));
+
+            ctx.globalAlpha = gk;
+            ctx.drawImage(this.letters[i].glow, X, Y + rise);
+
+            ctx.globalAlpha = Math.min(1.0, a * 0.92);
+            ctx.drawImage(this.letters[i].col, X, Y + rise);
+          }
+
+          // Diagonal sheen sweep using pre-allocated canvas
+          const pShine = (T - T_SHINE[0]) / (T_SHINE[1] - T_SHINE[0]);
+          if (pShine > 0 && pShine < 1) {
+            const e = easeInOutCubic(pShine);
+            const bx = -this.bandW + e * (W2 + this.bandW);
+            this.sheenCtx.globalCompositeOperation = "source-over";
+            this.sheenCtx.clearRect(0, 0, W2, H2);
+            this.sheenCtx.drawImage(this.band, bx, 0);
+            this.sheenCtx.globalCompositeOperation = "destination-in";
+            this.sheenCtx.drawImage(this.wordMask, 0, 0);
+
+            ctx.globalAlpha = out * Math.pow(Math.sin(Math.PI * pShine), 0.5);
+            ctx.drawImage(this.sheenCanvas, X, Y);
+          }
+          ctx.globalAlpha = 1;
+        }
+
+        _post(ctx, T) {
+          const W = this.W, H = this.H;
+
+          // Pure GPU bilinear mipmap pyramid bloom (zero CPU blur, pure black preservation)
+          this.bctx1.globalCompositeOperation = "source-over";
+          this.bctx1.globalAlpha = 1;
+          this.bctx1.clearRect(0, 0, this.bw1, this.bh1);
+          this.bctx1.drawImage(ctx.canvas, 0, 0, this.bw1, this.bh1);
+
+          this.bctx2.globalCompositeOperation = "source-over";
+          this.bctx2.globalAlpha = 1;
+          this.bctx2.clearRect(0, 0, this.bw2, this.bh2);
+          this.bctx2.drawImage(this.bloom1, 0, 0, this.bw2, this.bh2);
+
+          this.bctx3.globalCompositeOperation = "source-over";
+          this.bctx3.globalAlpha = 1;
+          this.bctx3.clearRect(0, 0, this.bw3, this.bh3);
+          this.bctx3.drawImage(this.bloom2, 0, 0, this.bw3, this.bh3);
+
+          // Combine bloom pyramid into bloom1
+          this.bctx2.globalCompositeOperation = "lighter";
+          this.bctx2.globalAlpha = 0.75;
+          this.bctx2.drawImage(this.bloom3, 0, 0, this.bw2, this.bh2);
+
+          this.bctx1.globalCompositeOperation = "lighter";
+          this.bctx1.globalAlpha = 0.55;
+          this.bctx1.drawImage(this.bloom2, 0, 0, this.bw1, this.bh1);
+
+          // Pulsing violet heart interior glow spot
+          const envFill =
+            easeInOutSine((T - T_FILL[0]) / 3.0) *
+            (1 - easeInOutCubic((T - T_DISSOLVE[0]) / 1.6));
+          if (envFill > 0.002) {
+            const pe = this.pulseEnv(T);
+            const beat = this.beat(T);
+            const g = GLOW_SPOT * envFill * (0.65 + 0.35 * pe * Math.min(1.0, beat));
+            const k = 1 + 0.03 * pe * beat;
+            const sw = this.bw1 * k;
+            const sh = this.bh1 * k;
+            this.bctx1.globalCompositeOperation = "lighter";
+            this.bctx1.globalAlpha = Math.min(1, g);
+            this.bctx1.drawImage(
+              this.spotCanvas,
+              (this.bw1 - sw) / 2,
+              (this.bh1 - sh) / 2,
+              sw,
+              sh
+            );
+          }
+
+          // Composite bloom back onto main frame (leaving sharp foreground intact)
+          ctx.globalCompositeOperation = "lighter";
+          ctx.globalAlpha = Math.min(1, BLOOM_GAIN * 0.52);
+          ctx.drawImage(this.bloom1, 0, 0, W, H);
+          ctx.globalAlpha = 1;
+
+          // Draw razor-sharp foreground serif title & sheen
+          this._drawTitle(ctx, T);
+
+          // Edge vignette
+          ctx.globalCompositeOperation = "source-over";
+          ctx.globalAlpha = 1;
+          ctx.drawImage(this.vignetteCanvas, 0, 0);
+
+          // Smooth fade-in (0..0.6s) and fade-out (14.4..16.0s)
+          const m =
+            (1 -
+              easeInOutCubic(
+                (T - T_FADE_OUT[0]) / (T_FADE_OUT[1] - T_FADE_OUT[0])
+              )) *
+            easeInOutSine(T / 0.6);
+
+          if (m < 0.999) {
+            ctx.globalCompositeOperation = "source-over";
+            ctx.globalAlpha = 1 - clamp01(m);
+            ctx.fillStyle = "#000000";
+            ctx.fillRect(0, 0, W, H);
+          }
+          ctx.globalAlpha = 1;
+          ctx.globalCompositeOperation = "source-over";
+        }
+      }
+
+      // --------------------------------------------------------------------------
+      // Viewport Bootstrap, Animation Loop & Controls
+      // --------------------------------------------------------------------------
+      const canvas = document.getElementById("canvas");
+      const ctx = canvas.getContext("2d", { alpha: false });
+
+      let app = null;
+      let W = 0;
+      let H = 0;
+      let dpr = 1;
+      let T = 0.0;
+      let lastTime = performance.now();
+      let fpsSmooth = 60.0;
+      let showFps = false;
+
+      function resize() {
+        dpr = Math.min(window.devicePixelRatio || 1, 2);
+        W = Math.max(1, Math.floor(window.innerWidth * dpr));
+        H = Math.max(1, Math.floor(window.innerHeight * dpr));
+        canvas.width = W;
+        canvas.height = H;
+        app = new LoveApp(W, H);
+        T = 0.0;
+      }
+
+      window.addEventListener("resize", resize);
+
+      window.addEventListener("keydown", (e) => {
+        if (e.code === "Space") {
+          e.preventDefault();
+          if (app) {
+            app.reset();
+            T = 0.0;
+          }
+        } else if (e.key === "f" || e.key === "F") {
+          showFps = !showFps;
+        }
+      });
+
+      canvas.addEventListener("click", () => {
+        if (app) {
+          app.reset();
+          T = 0.0;
+        }
+      });
+
+      function frameLoop(now) {
+        requestAnimationFrame(frameLoop);
+
+        const rawDt = (now - lastTime) / 1000.0;
+        lastTime = now;
+        const dt = Math.min(Math.max(rawDt, 1 / 240), 1 / 20);
+
+        if (rawDt > 0) {
+          const instFps = 1.0 / rawDt;
+          fpsSmooth = fpsSmooth * 0.9 + instFps * 0.1;
+        }
+
+        T += dt;
+        if (T > T_TOTAL + LOOP_PAUSE) {
+          if (!LOOP) return;
+          app.reset();
+          T = 0.0;
+        }
+
+        const t0 = performance.now();
+        app.render(ctx, T, dt);
+        const renderMs = performance.now() - t0;
+
+        if (showFps) {
+          const hudScale = Math.max(1, dpr);
+          ctx.save();
+          ctx.globalCompositeOperation = "source-over";
+          ctx.globalAlpha = 1;
+          ctx.font = `${Math.round(16 * hudScale)}px ${PARTICLE_FONTS}`;
+          ctx.fillStyle = "rgb(200, 170, 255)";
+          const info = `${fpsSmooth.toFixed(1).padStart(5, " ")} fps  frame ${renderMs
+            .toFixed(1)
+            .padStart(4, " ")} ms  ${W}x${H}  t=${T.toFixed(2).padStart(5, " ")}`;
+          ctx.fillText(info, 16 * hudScale, 26 * hudScale);
+          ctx.restore();
+        }
+      }
+
+      window.addEventListener("load", () => {
+        resize();
+        lastTime = performance.now();
+        requestAnimationFrame(frameLoop);
+      });
+    })();
+  </script>
+</body>
+</html>
